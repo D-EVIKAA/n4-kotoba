@@ -1,0 +1,13 @@
+{
+  "name": "n4-kotoba",
+  "version": "1.0.0",
+  "description": "N4 Kotoba – Personal Japanese JLPT N4 Vocabulary Learning Hub (MERN)",
+  "private": true,
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "server": "npm --prefix server run dev",
+    "client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "test:api": "npm --prefix server test"
+  }
+}

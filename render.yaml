@@ -1,0 +1,18 @@
+# Free Online Deployment Blueprint for Render (Backend API)
+# Connect this repo on https://render.com and set MONGODB_URI to your MongoDB Atlas connection string.
+services:
+  - type: web
+    name: n4-kotoba-api
+    runtime: node
+    rootDir: server
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5050
+      - key: MONGODB_URI
+        sync: false
+      - key: CLIENT_URL
+        sync: false
