@@ -34,12 +34,15 @@ async function migrate() {
     }
 
     const target = atlasConn.db.collection(name);
-    let upserted = 0;
-    for (const doc of docs) {
-      await target.replaceOne({ _id: doc._id }, doc, { upsert: true });
-      upserted += 1;
-    }
-    console.log(`  ${name}: synced ${upserted} document(s)`);
+    const ops = docs.map((doc) => ({
+      replaceOne: {
+        filter: { _id: doc._id },
+        replacement: doc,
+        upsert: true,
+      },
+    }));
+    await target.bulkWrite(ops, { ordered: false });
+    console.log(`  ${name}: synced ${docs.length} document(s)`);
   }
 
   console.log('\nMIGRATION COMPLETE!');

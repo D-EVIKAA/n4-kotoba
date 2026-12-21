@@ -24,15 +24,15 @@ function createApp() {
     'http://localhost:4173',
   ];
 
-  const isLocalLanOrigin = (origin) =>
+  const isAllowedDynamicOrigin = (origin) =>
     /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i.test(
       origin
-    );
+    ) || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin);
 
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.includes(origin) || isLocalLanOrigin(origin)) {
+        if (!origin || allowedOrigins.includes(origin) || isAllowedDynamicOrigin(origin)) {
           return callback(null, true);
         }
         return callback(null, false);
