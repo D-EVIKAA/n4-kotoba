@@ -7,6 +7,7 @@ import {
   RotateCcw,
   BarChart3,
   Settings,
+  PenTool,
   Menu,
   X,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import PwaInstallPrompt from './PwaInstallPrompt';
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/lessons', label: 'My Lessons', icon: BookOpen },
+  { to: '/kanji', label: 'Kanji Studio', icon: PenTool },
   { to: '/daily-practice', label: 'Daily Practice', icon: Sparkles },
   { to: '/revision', label: 'Revision', icon: RotateCcw },
   { to: '/progress', label: 'Progress', icon: BarChart3 },
@@ -134,7 +136,7 @@ export default function Layout({ children }) {
             className={({ isActive }) => `mobile-bottom-link ${isActive ? 'active' : ''}`}
           >
             <Icon size={18} />
-            <span>{label === 'Daily Practice' ? 'Practice' : label === 'My Lessons' ? 'Lessons' : label}</span>
+            <span>{label === 'Daily Practice' ? 'Practice' : label === 'My Lessons' ? 'Lessons' : label === 'Kanji Studio' ? 'Kanji' : label}</span>
           </NavLink>
         ))}
       </nav>

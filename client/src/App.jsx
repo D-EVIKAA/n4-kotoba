@@ -10,6 +10,10 @@ import DailyPractice from './pages/DailyPractice';
 import Revision from './pages/Revision';
 import Progress from './pages/Progress';
 import Settings from './pages/Settings';
+import Kanji from './pages/Kanji';
+import KanjiLesson from './pages/KanjiLesson';
+import KanjiStudy from './pages/KanjiStudy';
+import KanjiRevision from './pages/KanjiRevision';
 
 export default function App() {
   return (
@@ -25,6 +29,11 @@ export default function App() {
               <Route path="/revision" element={<Revision />} />
               <Route path="/progress" element={<Progress />} />
               <Route path="/settings" element={<Settings />} />
+              <Route path="/kanji" element={<Kanji />} />
+              <Route path="/kanji/lesson/:lessonNumber" element={<KanjiLesson mode="lesson" />} />
+              <Route path="/kanji/day/:day" element={<KanjiLesson mode="day" />} />
+              <Route path="/kanji/study/:id" element={<KanjiStudy />} />
+              <Route path="/kanji/revision" element={<KanjiRevision />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Layout>

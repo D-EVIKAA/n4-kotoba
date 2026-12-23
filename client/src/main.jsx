@@ -5,6 +5,7 @@ import './styles/theme.css';
 import './styles/global.css';
 import './styles/components.css';
 import './styles/tutor.css';
+import './styles/kanji.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

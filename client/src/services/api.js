@@ -122,4 +122,33 @@ export const api = {
   updateSettings: (data) => request('/settings', { method: 'PUT', body: JSON.stringify(data) }),
   resetProgressOnly: () => request('/settings/reset-progress', { method: 'POST' }),
   resetAllData: () => request('/settings/reset-all', { method: 'POST' }),
+
+  // Standalone Kanji Studio
+  getKanjiLessons: () => request('/kanji/lessons'),
+  getKanjiSchedule: () => request('/kanji/schedule'),
+  getKanjiLessonDetail: (lessonNumber) => request(`/kanji/lesson/${lessonNumber}`),
+  getKanjiDayDetail: (day) => request(`/kanji/day/${day}`),
+  getKanjiDetail: (id) => request(`/kanji/${encodeURIComponent(id)}`),
+  completeKanjiStrokeOrder: (id) =>
+    request(`/kanji/${encodeURIComponent(id)}/stroke-complete`, { method: 'POST' }),
+  submitKanjiHandwriting: (id, payload) =>
+    request(`/kanji/${encodeURIComponent(id)}/handwriting-attempt`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  completeKanjiReadings: (id) =>
+    request(`/kanji/${encodeURIComponent(id)}/readings-complete`, { method: 'POST' }),
+  getKanjiQuiz: (id) => request(`/kanji/${encodeURIComponent(id)}/quiz`),
+  submitKanjiQuiz: (id, answers) =>
+    request(`/kanji/${encodeURIComponent(id)}/quiz`, {
+      method: 'POST',
+      body: JSON.stringify({ answers }),
+    }),
+  getWeakKanji: () => request('/kanji/weak'),
+  getKanjiRevision: (count = 8) => request(`/kanji/revision?count=${count}`),
+  submitKanjiRevisionAnswer: (id, payload) =>
+    request(`/kanji/${encodeURIComponent(id)}/revision-answer`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

@@ -45,6 +45,21 @@ const {
   resetProgressOnly,
   resetAllData,
 } = require('../controllers/settingsController');
+const {
+  getKanjiLessons,
+  getKanjiSchedule,
+  getKanjiLessonDetail,
+  getKanjiDayDetail,
+  getSingleKanji,
+  completeStrokeOrder,
+  submitHandwritingAttempt,
+  completeReadings,
+  getKanjiQuiz,
+  submitKanjiQuiz,
+  getWeakKanji,
+  getKanjiRevision,
+  submitRevisionAnswer,
+} = require('../controllers/kanjiController');
 
 const router = express.Router();
 
@@ -115,5 +130,20 @@ router.get('/settings', getSettings);
 router.put('/settings', updateSettings);
 router.post('/settings/reset-progress', resetProgressOnly);
 router.post('/settings/reset-all', resetAllData);
+
+// Standalone Kanji Studio Module (isolated collections: kanjis, kanjiprogresses)
+router.get('/kanji/lessons', getKanjiLessons);
+router.get('/kanji/schedule', getKanjiSchedule);
+router.get('/kanji/lesson/:lessonNumber', getKanjiLessonDetail);
+router.get('/kanji/day/:day', getKanjiDayDetail);
+router.get('/kanji/revision', getKanjiRevision);
+router.get('/kanji/weak', getWeakKanji);
+router.get('/kanji/:id', getSingleKanji);
+router.post('/kanji/:id/stroke-complete', completeStrokeOrder);
+router.post('/kanji/:id/handwriting-attempt', submitHandwritingAttempt);
+router.post('/kanji/:id/readings-complete', completeReadings);
+router.get('/kanji/:id/quiz', getKanjiQuiz);
+router.post('/kanji/:id/quiz', submitKanjiQuiz);
+router.post('/kanji/:id/revision-answer', submitRevisionAnswer);
 
 module.exports = router;
