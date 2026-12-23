@@ -1,19 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { Volume2, Gauge, CheckCircle2, RotateCcw, ArrowRight } from 'lucide-react';
 import RubyText from './RubyText';
-import TutorCompanion from '../TutorCompanion';
+import AnimeSensei from './AnimeSensei';
 import { api } from '../../services/api';
 
 /**
- * Phase 5: Exactly Five Reading & Recognition Questions
- *   1. Kanji → meaning
- *   2. Kanji → reading
- *   3. Audio → vocabulary word (hidden initially!)
- *   4. Furigana → kanji
- *   5. Sentence with furigana → meaning
- * Immediate explanation feedback + warm encouragement + retry mistakes.
+ * Phase 4/5: Exactly 10 Reading & Recognition Questions per Kanji
+ *   Q1–Q5: Recognition & Meaning
+ *   Q6–Q10: Furigana, Kun/On Readings, Vocabulary Pronunciation & Sentence Understanding
+ * Active Hana-sensei reactions, helpful hints on mistakes, auto-pronunciation after answering.
  */
-export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKanji, nextKanji }) {
+export default function KanjiQuizFive({ kanji, voice, onQuizComplete, onNextKanji, nextKanji }) {
   const [questions, setQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -23,6 +20,7 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
   const [status, setStatus] = useState('idle'); // idle | correct | wrong
   const [attemptCount, setAttemptCount] = useState(0);
   const [recordedAnswers, setRecordedAnswers] = useState([]);
+  const [streak, setStreak] = useState(0);
   const [saving, setSaving] = useState(false);
   const [summary, setSummary] = useState(null);
 
@@ -35,6 +33,7 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
     setStatus('idle');
     setAttemptCount(0);
     setRecordedAnswers([]);
+    setStreak(0);
     setSummary(null);
 
     api
@@ -45,7 +44,7 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
       })
       .catch((err) => {
         if (!active) return;
-        setError(err.message || 'Could not load quiz questions.');
+        setError(err.message || 'Could not load 10 quiz questions.');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -58,17 +57,18 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
 
   const currentQ = questions[idx];
 
-  // Auto-play audio when reaching Listening Q3
+  // Auto-play audio ONLY for the listening question (Q5)
   useEffect(() => {
-    if (currentQ?.type === 'audio_vocab' && currentQ.audioText && onSpeak) {
-      const t = setTimeout(() => onSpeak(currentQ.audioText, 0.85), 350);
+    if (currentQ?.type === 'audio_vocab_meaning' && currentQ.audioText && voice?.speakJa) {
+      const t = setTimeout(() => voice.speakJa(currentQ.audioText, 0.85, { force: false }), 300);
       return () => clearTimeout(t);
     }
     return undefined;
-  }, [currentQ, onSpeak]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idx, currentQ?.type]);
 
   if (loading) {
-    return <div style={{ padding: 30, textAlign: 'center', color: 'var(--ink-500)' }}>Preparing your 5 questions...</div>;
+    return <div style={{ padding: 30, textAlign: 'center', color: 'var(--ink-500)' }}>Preparing your 10 questions...</div>;
   }
 
   if (error) {
@@ -76,32 +76,50 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
   }
 
   if (summary) {
-    const perfect = summary.score === 5;
+    const perfect = summary.score === summary.total;
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, textAlign: 'center', padding: '16px 8px' }}>
-        <TutorCompanion
-          mood={perfect ? 'celebrating' : summary.score >= 4 ? 'correct' : 'thinking'}
-          showConfetti={summary.score >= 4}
-          size={136}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18, alignItems: 'center', textAlign: 'center' }}>
+        <AnimeSensei
+          mood={perfect ? 'celebrating' : summary.score >= 7 ? 'thumbsup' : 'happy'}
+          showConfetti={summary.score >= 7}
           message={
             perfect
-              ? 'Perfect 5/5! You truly mastered this kanji! 🎉'
-              : summary.score >= 4
-              ? 'Wonderful job! Progress saved to your journal! 🌸'
-              : 'Good effort! This kanji is added to Weak Kanji so we can revise it together 💗'
+              ? `Sugoi!! Perfect ${summary.score}/${summary.total} on ${kanji.character}! 🎉`
+              : summary.score >= 7
+              ? `Awesome job! You scored ${summary.score}/${summary.total} (Reading accuracy: ${summary.readingAccuracy}%)! 🌸`
+              : `Good effort! You got ${summary.score}/${summary.total}. I added ${kanji.character} to Weak Kanji so we can review it together! 💗`
           }
+          subText={`All 10 questions saved to MongoDB. Reading accuracy: ${summary.readingAccuracy}%.`}
+          jpBadge={`${kanji.character} · ${summary.score}/${summary.total}`}
+          isSpeaking={Boolean(voice?.isSpeaking)}
+          muted={Boolean(voice?.muted)}
+          onToggleMute={voice?.toggleMute}
+          rate={voice?.rate || 0.9}
+          onChangeRate={voice?.setRate}
+          showControls
         />
-        <h2 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '1.7rem' }}>
-          {kanji.character} · {summary.score} / 5 First-Try Score
-        </h2>
-        <div style={{ fontSize: '0.92rem', color: 'var(--ink-500)' }}>
-          Status:{' '}
-          <span className={`k-badge ${summary.status}`}>
-            {summary.status === 'mastered' ? 'Mastered' : summary.status === 'weak' ? 'Needs Revision' : 'Completed'}
-          </span>
+        <div className="kanji-stats-row" style={{ width: '100%' }}>
+          <div className="kanji-stat-pill">
+            <div className="kanji-stat-val rose">{summary.score}/{summary.total}</div>
+            <div className="kanji-stat-label">First-Try Score</div>
+          </div>
+          <div className="kanji-stat-pill">
+            <div className="kanji-stat-val matcha">{summary.readingAccuracy}%</div>
+            <div className="kanji-stat-label">Reading Accuracy</div>
+          </div>
+          <div className="kanji-stat-pill">
+            <div className="kanji-stat-val">{summary.wrongAttempts}</div>
+            <div className="kanji-stat-label">Retries Used</div>
+          </div>
+          <div className="kanji-stat-pill">
+            <div className={`kanji-stat-val ${summary.status === 'mastered' ? 'matcha' : 'amber'}`}>
+              {summary.status === 'mastered' ? 'Mastered' : 'Revise'}
+            </div>
+            <div className="kanji-stat-label">Status</div>
+          </div>
         </div>
-        <div className="stroke-controls" style={{ marginTop: 6 }}>
-          {summary.score < 5 && (
+        <div className="stroke-controls">
+          {summary.score < summary.total && (
             <button
               type="button"
               className="btn btn-secondary"
@@ -111,10 +129,11 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
                 setStatus('idle');
                 setAttemptCount(0);
                 setRecordedAnswers([]);
+                setStreak(0);
                 setSummary(null);
               }}
             >
-              <RotateCcw size={16} /> Retry 5 Questions
+              <RotateCcw size={16} /> Retry 10 Questions
             </button>
           )}
           {nextKanji && (
@@ -136,18 +155,28 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
     setAttemptCount(tries);
 
     if (optValue === currentQ.correctAnswer) {
+      const nextStreak = tries === 1 ? streak + 1 : 0;
+      setStreak(nextStreak);
       setStatus('correct');
-      if (currentQ.audioText && onSpeak) {
-        onSpeak(currentQ.audioText, 0.9);
+
+      if (voice?.speakSequence) {
+        voice.speakSequence([
+          {
+            lang: 'en',
+            text: nextStreak >= 3 ? `Amazing streak of ${nextStreak}! Correct!` : 'Correct! Well done!',
+          },
+          ...(currentQ.pronounceText ? [{ lang: 'ja', text: currentQ.pronounceText }] : []),
+        ]);
       }
     } else {
+      setStreak(0);
       setStatus('wrong');
+      if (voice?.speakSequence) {
+        voice.speakSequence([
+          { lang: 'en', text: `Not quite. ${currentQ.hint || 'Try again!'}` },
+        ]);
+      }
     }
-  };
-
-  const handleRetryQuestion = () => {
-    setSelected('');
-    setStatus('idle');
   };
 
   const handleAdvance = async () => {
@@ -170,6 +199,17 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
       try {
         const res = await api.submitKanjiQuiz(kanji._id, nextList);
         setSummary(res.data);
+        if (voice?.speakSequence) {
+          voice.speakSequence([
+            {
+              lang: 'en',
+              text:
+                res.data.score >= 8
+                  ? `Congratulations! You finished all 10 questions with ${res.data.score} out of 10!`
+                  : `You completed all 10 questions! Score: ${res.data.score} out of 10. Keep going!`,
+            },
+          ]);
+        }
         if (onQuizComplete) onQuizComplete(res.data);
       } catch (err) {
         setError(err.message || 'Failed to save quiz results.');
@@ -179,18 +219,56 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
     }
   };
 
-  const companionMood = status === 'correct' ? 'correct' : status === 'wrong' ? 'wrong' : currentQ.type === 'audio_vocab' ? 'listening' : 'thinking';
+  const senseiMood =
+    status === 'correct'
+      ? streak >= 3
+        ? 'celebrating'
+        : 'thumbsup'
+      : status === 'wrong'
+      ? 'confused'
+      : 'thinking';
+
+  const senseiMessage =
+    status === 'correct'
+      ? streak >= 3
+        ? `Wow, ${streak} in a row! ${currentQ.explanation}`
+        : `Awesome! ${currentQ.explanation}`
+      : status === 'wrong'
+      ? `Almost! Here's a hint: ${currentQ.hint}`
+      : idx < 5
+      ? `Part 1 (Meaning & Recognition) — take your time!`
+      : `Part 2 (Readings & Furigana) — you've got this!`;
+
+  const isKanjiOptions = currentQ.options.some((o) => o.isKanji);
 
   return (
     <div className="kquiz-card">
+      {/* Expressive Anime Companion */}
+      <AnimeSensei
+        mood={senseiMood}
+        message={senseiMessage}
+        subText={status === 'wrong' ? 'Tap Try Again to pick the right answer!' : streak >= 2 ? `Current streak: ${streak} 🔥` : `Question ${idx + 1} of ${questions.length}`}
+        jpBadge={kanji.character}
+        isSpeaking={Boolean(voice?.isSpeaking)}
+        muted={Boolean(voice?.muted)}
+        onToggleMute={voice?.toggleMute}
+        rate={voice?.rate || 0.9}
+        onChangeRate={voice?.setRate}
+        onReplay={currentQ.pronounceText ? () => voice?.speakJa(currentQ.pronounceText, voice.rate) : undefined}
+        showControls
+        showConfetti={status === 'correct' && streak >= 3}
+        compact
+      />
+
+      {/* Progress dots */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
         <span className="stroke-stage-label">{currentQ.title}</span>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
           {questions.map((_, i) => (
             <span
               key={i}
               style={{
-                width: 22,
+                width: 16,
                 height: 6,
                 borderRadius: 99,
                 background: i < idx ? 'var(--matcha-ink)' : i === idx ? 'var(--rose-500)' : '#e6d8dc',
@@ -200,7 +278,7 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
         </div>
       </div>
 
-      {/* Prompt Card */}
+      {/* Prompt Box */}
       <div className="kquiz-prompt-box">
         <div style={{ fontWeight: 700, fontSize: '1.02rem', color: 'var(--ink-900)' }}>
           {currentQ.prompt}
@@ -218,18 +296,18 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
           </div>
         )}
 
-        {currentQ.type === 'audio_vocab' && (
+        {currentQ.type === 'audio_vocab_meaning' && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
             <div className="stroke-controls">
-              <button type="button" className="btn btn-primary" onClick={() => onSpeak(currentQ.audioText, 0.9)}>
+              <button type="button" className="btn btn-primary" onClick={() => voice?.speakJa(currentQ.audioText, voice.rate)}>
                 <Volume2 size={16} /> Play Word
               </button>
-              <button type="button" className="btn btn-secondary" onClick={() => onSpeak(currentQ.audioText, 0.65)}>
+              <button type="button" className="btn btn-secondary" onClick={() => voice?.speakJa(currentQ.audioText, 0.65)}>
                 <Gauge size={16} /> Slow
               </button>
             </div>
             {status === 'correct' && (
-              <div style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--matcha-ink)', fontFamily: 'var(--font-jp)' }}>
+              <div style={{ fontSize: '1.22rem', fontWeight: 700, color: 'var(--matcha-ink)', fontFamily: 'var(--font-jp)' }}>
                 {currentQ.correctAnswer}（{currentQ.audioText}）
               </div>
             )}
@@ -239,7 +317,7 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
         {currentQ.sentenceParts && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
             <RubyText parts={currentQ.sentenceParts} size="lg" />
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onSpeak(currentQ.audioText, 0.85)}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => voice?.speakJa(currentQ.audioText, 0.85)}>
               <Volume2 size={14} /> Listen to Sentence
             </button>
           </div>
@@ -247,7 +325,7 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
       </div>
 
       {/* Options */}
-      <div className={`kquiz-options ${currentQ.type === 'furigana_to_kanji' ? 'kanji-grid' : ''}`}>
+      <div className={`kquiz-options ${isKanjiOptions ? 'kanji-grid' : ''}`}>
         {currentQ.options.map((opt) => {
           const isPicked = selected === opt.value;
           const isRight = opt.value === currentQ.correctAnswer;
@@ -273,39 +351,19 @@ export default function KanjiQuizFive({ kanji, onSpeak, onQuizComplete, onNextKa
         })}
       </div>
 
-      {/* Immediate Feedback + Warm Companion */}
+      {/* Action Footer */}
       {status !== 'idle' && (
-        <div
-          className={`hw-feedback-box ${status === 'correct' ? 'pass' : 'retry'}`}
-          style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}
-        >
-          <div style={{ width: 78, flexShrink: 0 }}>
-            <TutorCompanion mood={companionMood} size={74} />
-          </div>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <div style={{ fontWeight: 800, fontSize: '1rem', marginBottom: 4 }}>
-              {status === 'correct'
-                ? 'Amazing! You got it! 🎉'
-                : 'Almost! Don’t worry — let’s try again! 💗'}
-            </div>
-            <div style={{ fontSize: '0.88rem' }}>
-              {status === 'correct'
-                ? currentQ.explanation
-                : `Not quite "${selected}". Think about ${kanji.character}’s reading and meaning, then tap Try Again!`}
-            </div>
-            <div style={{ marginTop: 10 }}>
-              {status === 'wrong' ? (
-                <button type="button" className="btn btn-secondary btn-sm" onClick={handleRetryQuestion}>
-                  <RotateCcw size={14} /> Try Again
-                </button>
-              ) : (
-                <button type="button" className="btn btn-primary btn-sm" onClick={handleAdvance} disabled={saving}>
-                  <CheckCircle2 size={15} />
-                  {saving ? 'Saving...' : idx < questions.length - 1 ? 'Next Question →' : 'Finish Kanji →'}
-                </button>
-              )}
-            </div>
-          </div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+          {status === 'wrong' ? (
+            <button type="button" className="btn btn-secondary" onClick={() => { setSelected(''); setStatus('idle'); }}>
+              <RotateCcw size={15} /> Try Again
+            </button>
+          ) : (
+            <button type="button" className="btn btn-primary" onClick={handleAdvance} disabled={saving}>
+              <CheckCircle2 size={16} />
+              {saving ? 'Saving...' : idx < questions.length - 1 ? `Next Question (${idx + 2}/10) →` : 'Finish & Save Score →'}
+            </button>
+          )}
         </div>
       )}
     </div>

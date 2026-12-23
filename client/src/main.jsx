@@ -6,6 +6,7 @@ import './styles/global.css';
 import './styles/components.css';
 import './styles/tutor.css';
 import './styles/kanji.css';
+import './styles/anime-kanji.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

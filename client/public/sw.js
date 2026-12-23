@@ -1,4 +1,4 @@
-const CACHE_NAME = 'n4-kotoba-v2';
+const CACHE_NAME = 'n4-kotoba-v3';
 const APP_SHELL = [
   '/',
   '/index.html',

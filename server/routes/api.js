@@ -59,6 +59,9 @@ const {
   getWeakKanji,
   getKanjiRevision,
   submitRevisionAnswer,
+  getKanjiGroups,
+  getKanjiGroupTest,
+  submitKanjiGroupTest,
 } = require('../controllers/kanjiController');
 
 const router = express.Router();
@@ -134,6 +137,9 @@ router.post('/settings/reset-all', resetAllData);
 // Standalone Kanji Studio Module (isolated collections: kanjis, kanjiprogresses)
 router.get('/kanji/lessons', getKanjiLessons);
 router.get('/kanji/schedule', getKanjiSchedule);
+router.get('/kanji/groups', getKanjiGroups);
+router.get('/kanji/group-test/:groupNumber', getKanjiGroupTest);
+router.post('/kanji/group-test/:groupNumber/submit', submitKanjiGroupTest);
 router.get('/kanji/lesson/:lessonNumber', getKanjiLessonDetail);
 router.get('/kanji/day/:day', getKanjiDayDetail);
 router.get('/kanji/revision', getKanjiRevision);

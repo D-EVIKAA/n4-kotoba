@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Kanji = require('../models/Kanji');
 const KanjiProgress = require('../models/KanjiProgress');
+const KanjiGroupResult = require('../models/KanjiGroupResult');
 
 function asyncHandler(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -22,10 +23,11 @@ function defaultProgress(kanji) {
     readingsLearned: false,
     quizCompleted: false,
     quizScore: 0,
-    quizTotal: 5,
+    quizTotal: 10,
     quizBestScore: 0,
     quizWrongCount: 0,
     quizAnswers: [],
+    readingAccuracy: 0,
     currentPhase: 'stroke_order',
     status: 'not_started',
     isWeak: false,
@@ -156,6 +158,14 @@ exports.getKanjiLessons = asyncHandler(async (req, res) => {
 
   const allItems = kanjis.map((k) => serializeKanjiWithProgress(k, progressMap.get(String(k._id))));
   const overall = summarizeGroup(allItems);
+  const groupResults = await KanjiGroupResult.find().lean();
+  const groupTestAvg = groupResults.length
+    ? Math.round(groupResults.reduce((s, r) => s + r.scorePercent, 0) / groupResults.length)
+    : 0;
+  const readingScores = progresses.filter((p) => p.quizCompleted && p.readingAccuracy >= 0);
+  const overallReadingAccuracy = readingScores.length
+    ? Math.round(readingScores.reduce((s, p) => s + (p.readingAccuracy || Math.round((p.quizScore / Math.max(1, p.quizTotal || 5)) * 100)), 0) / readingScores.length)
+    : 0;
 
   res.json({
     success: true,
@@ -164,6 +174,9 @@ exports.getKanjiLessons = asyncHandler(async (req, res) => {
       overall,
       weakCount: allItems.filter((i) => i.progress.isWeak).length,
       learnedCount: allItems.filter((i) => i.progress.quizCompleted || i.progress.readingsLearned).length,
+      overallReadingAccuracy,
+      groupTestCount: groupResults.length,
+      groupTestAvg,
     },
   });
 });
@@ -420,13 +433,13 @@ exports.completeReadings = asyncHandler(async (req, res) => {
   res.json({ success: true, data: progress.toObject() });
 });
 
-async function buildFiveQuestions(kanji) {
+async function buildTenQuestions(kanji) {
   // Draw distractors from same lesson first, then nearby lessons
   const sameLesson = await Kanji.find({ lesson: kanji.lesson, _id: { $ne: kanji._id } }).lean();
   const extra =
-    sameLesson.length >= 6
+    sameLesson.length >= 8
       ? []
-      : await Kanji.find({ lesson: { $ne: kanji.lesson } }).limit(20).lean();
+      : await Kanji.find({ lesson: { $ne: kanji.lesson } }).limit(24).lean();
   const distractorPool = shuffle([...sameLesson, ...extra]);
 
   const pickDistinct = (count, fn, excludeVal) => {
@@ -443,106 +456,218 @@ async function buildFiveQuestions(kanji) {
     return out;
   };
 
-  // Q1: Show kanji → ask meaning
+  const cleanKun = (kanji.kunYomi || []).map((r) => r.replace(/\./g, '')).filter(Boolean);
+  const cleanOn = (kanji.onYomi || []).filter(Boolean);
+  const mainHiraReading = cleanKun[0] || kanji.vocab?.[0]?.reading || cleanOn[0] || '';
+  const mainReadPair = primaryReading(kanji);
+  const vocab0 = kanji.vocab?.[0] || { word: kanji.character, reading: mainHiraReading, meaning: kanji.meaning };
+  const vocab1 = kanji.vocab?.[1] || vocab0;
+  const vocab2 = kanji.vocab?.[2] || vocab1;
+  const plainSent = sentencePlainText(kanji.sentence);
+
+  // Q1: Kanji meaning recognition (Kanji → English meaning)
   const q1Correct = kanji.meaning;
   const q1Options = shuffle([q1Correct, ...pickDistinct(3, (d) => d.meaning, q1Correct)]);
 
-  // Q2: Show kanji → ask reading
-  const q2Correct = primaryReading(kanji);
-  const q2Options = shuffle([q2Correct, ...pickDistinct(3, (d) => primaryReading(d), q2Correct)]);
+  // Q2: Meaning identification (English meaning → choose correct kanji)
+  const q2Correct = kanji.character;
+  const q2Options = shuffle([q2Correct, ...pickDistinct(3, (d) => d.character, q2Correct)]);
 
-  // Q3: Play audio → ask which vocabulary word was spoken
-  const targetVocab = kanji.vocab?.[0] || {
-    word: kanji.character,
-    reading: (kanji.kunYomi?.[0] || kanji.onYomi?.[0] || '').replace(/\./g, ''),
-    meaning: kanji.meaning,
-  };
-  const q3Distractors = [];
-  const seenWords = new Set([`${targetVocab.word} (${targetVocab.meaning})`]);
-  for (const d of distractorPool) {
-    const v = d.vocab?.[0];
-    if (!v) continue;
-    const label = `${v.word} (${v.meaning})`;
-    if (!seenWords.has(label)) {
-      seenWords.add(label);
-      q3Distractors.push({ value: v.word, label, reading: v.reading, meaning: v.meaning });
-      if (q3Distractors.length === 3) break;
-    }
-  }
-  const q3Options = shuffle([
-    {
-      value: targetVocab.word,
-      label: `${targetVocab.word} (${targetVocab.meaning})`,
-      reading: targetVocab.reading,
-      meaning: targetVocab.meaning,
-    },
-    ...q3Distractors,
-  ]);
+  // Q3: Match kanji to meaning pair
+  const q3Correct = `${kanji.character} = ${kanji.meaning}`;
+  const q3Distractors = pickDistinct(3, (d) => `${d.character} = ${d.meaning}`, q3Correct);
+  // Make sure distractors mix wrong pairings too
+  const q3Alt = distractorPool.slice(0, 3).map((d) => `${kanji.character} = ${d.meaning}`);
+  const q3Options = shuffle([q3Correct, ...(q3Alt.length === 3 ? q3Alt : q3Distractors)]);
 
-  // Q4: Show furigana → identify correct kanji
-  const q4Reading = (kanji.kunYomi?.[0] || kanji.onYomi?.[0] || targetVocab.reading || '').replace(/\./g, '');
+  // Q4: Context recognition (pick kanji that fits the simple vocab meaning clue)
   const q4Correct = kanji.character;
   const q4Options = shuffle([q4Correct, ...pickDistinct(3, (d) => d.character, q4Correct)]);
 
-  // Q5: Show sentence with furigana → identify its English meaning
-  const q5Correct = kanji.sentence?.english || '';
+  // Q5: Listening recognition in context (audio hidden text initially)
+  const q5Distractors = [];
+  const seenWords = new Set([vocab0.meaning]);
+  for (const d of distractorPool) {
+    const v = d.vocab?.[0];
+    if (v && !seenWords.has(v.meaning)) {
+      seenWords.add(v.meaning);
+      q5Distractors.push({ value: v.word, label: v.meaning, reveal: `${v.word}（${v.reading}）` });
+      if (q5Distractors.length === 3) break;
+    }
+  }
   const q5Options = shuffle([
-    q5Correct,
-    ...pickDistinct(3, (d) => d.sentence?.english, q5Correct),
+    { value: vocab0.word, label: vocab0.meaning, reveal: `${vocab0.word}（${vocab0.reading}）` },
+    ...q5Distractors,
+  ]);
+
+  // Q6: Furigana reading (Kanji → primary hiragana/reading)
+  const q6Correct = mainHiraReading;
+  const q6Options = shuffle([
+    q6Correct,
+    ...pickDistinct(
+      3,
+      (d) => ((d.kunYomi || [])[0] || d.vocab?.[0]?.reading || (d.onYomi || [])[0] || '').replace(/\./g, ''),
+      q6Correct
+    ),
+  ]);
+
+  // Q7: Kun-yomi & On-yomi recognition
+  const q7Correct = mainReadPair;
+  const q7Options = shuffle([q7Correct, ...pickDistinct(3, (d) => primaryReading(d), q7Correct)]);
+
+  // Q8: Vocabulary pronunciation (word → correct hiragana reading)
+  const q8Target = vocab1;
+  const q8Correct = q8Target.reading;
+  const q8Options = shuffle([
+    q8Correct,
+    ...pickDistinct(3, (d) => d.vocab?.[1]?.reading || d.vocab?.[0]?.reading, q8Correct),
+  ]);
+
+  // Q9: Identify kanji from hiragana reading
+  const q9Correct = kanji.character;
+  const q9Options = shuffle([q9Correct, ...pickDistinct(3, (d) => d.character, q9Correct)]);
+
+  // Q10: Understand the kanji in a full sentence with furigana
+  const q10Correct = kanji.sentence?.english || '';
+  const q10Options = shuffle([
+    q10Correct,
+    ...pickDistinct(3, (d) => d.sentence?.english, q10Correct),
   ]);
 
   return [
+    // Questions 1–5: Recognition & Meaning
     {
       index: 1,
-      type: 'meaning',
-      title: 'Question 1 of 5 · Meaning',
-      prompt: `What is the meaning of this kanji?`,
+      group: 'meaning',
+      type: 'meaning_recognition',
+      title: 'Question 1 of 10 · Meaning Recognition',
+      prompt: 'What is the English meaning of this kanji?',
       displayKanji: kanji.character,
       options: q1Options.map((v) => ({ value: v, label: v })),
       correctAnswer: q1Correct,
-      explanation: `${kanji.character} means "${kanji.meaning}". ${kanji.kunUsageNote || ''}`.trim(),
+      pronounceText: mainHiraReading,
+      hint: `Think of the word ${vocab0.word} (${vocab0.reading}).`,
+      explanation: `${kanji.character} means "${kanji.meaning}". Reading: ${mainReadPair}.`,
     },
     {
       index: 2,
-      type: 'reading',
-      title: 'Question 2 of 5 · Reading',
-      prompt: `Which reading belongs to ${kanji.character}?`,
-      displayKanji: kanji.character,
-      options: q2Options.map((v) => ({ value: v, label: v })),
+      group: 'meaning',
+      type: 'meaning_to_kanji',
+      title: 'Question 2 of 10 · Meaning Identification',
+      prompt: `Which kanji means "${kanji.meaning}"?`,
+      displayMeaning: kanji.meaning,
+      options: q2Options.map((v) => ({ value: v, label: v, isKanji: true })),
       correctAnswer: q2Correct,
-      explanation: `${kanji.character} is read: kun-yomi ${(kanji.kunYomi || []).join(', ') || '—'} · on-yomi ${(kanji.onYomi || []).join(', ') || '—'}.`,
+      pronounceText: mainHiraReading,
+      hint: `Remember the ${kanji.strokeCount}-stroke kanji you just wrote 10 times!`,
+      explanation: `Yes! ${kanji.character} means "${kanji.meaning}".`,
     },
     {
       index: 3,
-      type: 'audio_vocab',
-      title: 'Question 3 of 5 · Listening',
-      prompt: 'Listen carefully! Which vocabulary word was spoken?',
-      audioText: targetVocab.reading || targetVocab.word,
-      hideTextUntilAnswered: true,
-      options: q3Options.map((o) => ({ value: o.value, label: o.meaning, reveal: `${o.value}（${o.reading}）` })),
-      correctAnswer: targetVocab.word,
-      explanation: `The spoken word was ${targetVocab.word}（${targetVocab.reading}）, meaning "${targetVocab.meaning}". ${targetVocab.howToRead || ''}`.trim(),
+      group: 'meaning',
+      type: 'kanji_match',
+      title: 'Question 3 of 10 · Match Kanji & Meaning',
+      prompt: `Choose the correct match for ${kanji.character}.`,
+      displayKanji: kanji.character,
+      options: q3Options.map((v) => ({ value: v, label: v })),
+      correctAnswer: q3Correct,
+      pronounceText: mainHiraReading,
+      hint: `Look closely at the kanji ${kanji.character} and recall its lesson theme (${kanji.lessonTitleEn}).`,
+      explanation: `Correct! ${kanji.character} matches "${kanji.meaning}".`,
     },
     {
       index: 4,
-      type: 'furigana_to_kanji',
-      title: 'Question 4 of 5 · Kanji Recognition',
-      prompt: `Which kanji matches the reading "${q4Reading}" (${kanji.meaning})?`,
-      displayFurigana: q4Reading,
+      group: 'meaning',
+      type: 'context_recognition',
+      title: 'Question 4 of 10 · Context Recognition',
+      prompt: `You want to say "${vocab2.meaning}" (${vocab2.reading}). Which kanji belongs to this word?`,
+      displayMeaning: vocab2.meaning,
       options: q4Options.map((v) => ({ value: v, label: v, isKanji: true })),
       correctAnswer: q4Correct,
-      explanation: `${kanji.character} is read "${q4Reading}" and means "${kanji.meaning}".`,
+      pronounceText: vocab2.reading,
+      hint: `This word uses ${kanji.character} meaning "${kanji.meaning}".`,
+      explanation: `${vocab2.word}（${vocab2.reading}）uses ${kanji.character} and means "${vocab2.meaning}".`,
     },
     {
       index: 5,
-      type: 'sentence_meaning',
-      title: 'Question 5 of 5 · Sentence Reading',
-      prompt: 'What does this sentence mean?',
+      group: 'meaning',
+      type: 'audio_vocab_meaning',
+      title: 'Question 5 of 10 · Listening in Context',
+      prompt: 'Listen to this word! What does it mean?',
+      audioText: vocab0.reading || vocab0.word,
+      hideTextUntilAnswered: true,
+      options: q5Options,
+      correctAnswer: vocab0.word,
+      pronounceText: vocab0.reading || vocab0.word,
+      hint: 'Tap Play Word again slowly and match the sound to its English meaning.',
+      explanation: `You heard ${vocab0.word}（${vocab0.reading}）, which means "${vocab0.meaning}".`,
+    },
+    // Questions 6–10: Reading, Furigana & Sentence
+    {
+      index: 6,
+      group: 'reading',
+      type: 'furigana_reading',
+      title: 'Question 6 of 10 · Furigana Reading',
+      prompt: `Which hiragana reading belongs to ${kanji.character}?`,
+      displayKanji: kanji.character,
+      options: q6Options.map((v) => ({ value: v, label: v })),
+      correctAnswer: q6Correct,
+      pronounceText: q6Correct,
+      hint: `${kanji.kunUsageNote || kanji.onUsageNote || `Think of ${vocab0.reading}.`}`,
+      explanation: `${kanji.character} is read "${q6Correct}". ${kanji.kunUsageNote || ''}`.trim(),
+    },
+    {
+      index: 7,
+      group: 'reading',
+      type: 'kun_on_recognition',
+      title: 'Question 7 of 10 · Kun-yomi & On-yomi',
+      prompt: `Choose the correct kun-yomi / on-yomi pair for ${kanji.character}.`,
+      displayKanji: kanji.character,
+      options: q7Options.map((v) => ({ value: v, label: v })),
+      correctAnswer: q7Correct,
+      pronounceText: mainHiraReading,
+      hint: `Kun-yomi is written in hiragana; on-yomi is written in katakana.`,
+      explanation: `${kanji.character} has kun-yomi: ${(kanji.kunYomi || []).join(', ') || 'none'} and on-yomi: ${(kanji.onYomi || []).join(', ') || 'none'}.`,
+    },
+    {
+      index: 8,
+      group: 'reading',
+      type: 'vocab_pronunciation',
+      title: 'Question 8 of 10 · Vocabulary Pronunciation',
+      prompt: `How do you pronounce the word ${q8Target.word} (${q8Target.meaning})?`,
+      displayKanji: q8Target.word,
+      options: q8Options.map((v) => ({ value: v, label: v })),
+      correctAnswer: q8Correct,
+      pronounceText: q8Correct,
+      hint: q8Target.howToRead || `Listen carefully to each syllable of ${q8Target.word}.`,
+      explanation: `${q8Target.word} is read "${q8Correct}" (${q8Target.meaning}). ${q8Target.howToRead || ''}`.trim(),
+    },
+    {
+      index: 9,
+      group: 'reading',
+      type: 'hiragana_to_kanji',
+      title: 'Question 9 of 10 · Hiragana to Kanji',
+      prompt: `Which kanji matches the reading "${mainHiraReading}"?`,
+      displayFurigana: mainHiraReading,
+      options: q9Options.map((v) => ({ value: v, label: v, isKanji: true })),
+      correctAnswer: q9Correct,
+      pronounceText: mainHiraReading,
+      hint: `It means "${kanji.meaning}".`,
+      explanation: `${kanji.character} is read "${mainHiraReading}" and means "${kanji.meaning}".`,
+    },
+    {
+      index: 10,
+      group: 'reading',
+      type: 'sentence_understanding',
+      title: 'Question 10 of 10 · Sentence Understanding',
+      prompt: 'Read the sentence with furigana. What does it mean?',
       sentenceParts: kanji.sentence?.parts || [],
-      audioText: sentencePlainText(kanji.sentence),
-      options: q5Options.map((v) => ({ value: v, label: v })),
-      correctAnswer: q5Correct,
-      explanation: `"${sentencePlainText(kanji.sentence)}" means "${q5Correct}".`,
+      audioText: plainSent,
+      options: q10Options.map((v) => ({ value: v, label: v })),
+      correctAnswer: q10Correct,
+      pronounceText: plainSent,
+      hint: `Find ${kanji.character} (${kanji.meaning}) inside the sentence!`,
+      explanation: `"${plainSent}" means "${q10Correct}".`,
     },
   ];
 }
@@ -556,18 +681,18 @@ exports.getKanjiQuiz = asyncHandler(async (req, res) => {
   if (!progress || !progress.readingsLearned) {
     return res.status(400).json({
       success: false,
-      message: 'Please complete stroke order, 10 handwriting attempts, and the furigana & readings lesson before starting the 5 questions.',
+      message: 'Please complete stroke order, 10 handwriting attempts, and the furigana & readings lesson before starting the 10 questions.',
     });
   }
 
-  const questions = await buildFiveQuestions(kanji);
+  const questions = await buildTenQuestions(kanji);
   res.json({
     success: true,
     data: {
       kanjiId: kanji._id,
       character: kanji.character,
       meaning: kanji.meaning,
-      total: 5,
+      total: 10,
       questions,
     },
   });
@@ -587,10 +712,10 @@ exports.submitKanjiQuiz = asyncHandler(async (req, res) => {
   }
 
   const { answers = [] } = req.body || {};
-  if (!Array.isArray(answers) || answers.length !== 5) {
+  if (!Array.isArray(answers) || answers.length !== 10) {
     return res.status(400).json({
       success: false,
-      message: 'Exactly 5 question answers are required.',
+      message: 'Exactly 10 question answers are required.',
     });
   }
 
@@ -601,15 +726,18 @@ exports.submitKanjiQuiz = asyncHandler(async (req, res) => {
     attempts: Math.max(1, Number(a.attempts) || 1),
   }));
 
-  // Score counts first-try correct answers toward mastery, while requiring user to complete all 5
   const score = sanitized.filter((a) => a.isCorrect && a.attempts === 1).length;
   const totalWrong = sanitized.reduce((sum, a) => sum + (a.isCorrect ? a.attempts - 1 : a.attempts), 0);
+  const readingQs = sanitized.slice(5);
+  const readingFirstTry = readingQs.filter((a) => a.isCorrect && a.attempts === 1).length;
+  const readingAccuracy = Math.round((readingFirstTry / Math.max(1, readingQs.length)) * 100);
 
   progress.quizCompleted = true;
   progress.quizScore = score;
-  progress.quizTotal = 5;
+  progress.quizTotal = 10;
   progress.quizBestScore = Math.max(progress.quizBestScore || 0, score);
   progress.quizWrongCount += totalWrong;
+  progress.readingAccuracy = readingAccuracy;
   progress.quizAnswers = sanitized;
   progress.lastPractised = new Date();
   progress.recomputePhaseAndStatus();
@@ -619,7 +747,8 @@ exports.submitKanjiQuiz = asyncHandler(async (req, res) => {
     success: true,
     data: {
       score,
-      total: 5,
+      total: 10,
+      readingAccuracy,
       wrongAttempts: totalWrong,
       status: progress.status,
       isWeak: progress.isWeak,
@@ -791,4 +920,364 @@ exports.submitRevisionAnswer = asyncHandler(async (req, res) => {
   await progress.save();
 
   res.json({ success: true, data: progress.toObject() });
+});
+
+// ==========================================================================
+// PROGRESSIVE CUMULATIVE GROUP TESTING (Groups 1..30: 7, 14, 21, 28... 200)
+// ==========================================================================
+
+// GET /api/kanji/groups
+exports.getKanjiGroups = asyncHandler(async (req, res) => {
+  const [kanjis, progresses, results] = await Promise.all([
+    Kanji.find().sort({ globalOrder: 1 }).lean(),
+    KanjiProgress.find().lean(),
+    KanjiGroupResult.find().sort({ completedAt: -1 }).lean(),
+  ]);
+
+  const progressMap = new Map(progresses.map((p) => [String(p.kanjiId), p]));
+  const resultsByGroup = new Map();
+  for (const r of results) {
+    if (!resultsByGroup.has(r.groupNumber)) resultsByGroup.set(r.groupNumber, []);
+    resultsByGroup.get(r.groupNumber).push(r);
+  }
+
+  const groups = [];
+  for (let day = 1; day <= 30; day++) {
+    const groupKanjis = kanjis.filter((k) => k.day === day);
+    const cumulativeKanjis = kanjis.filter((k) => k.day <= day);
+    const learnedInGroup = groupKanjis.filter((k) => progressMap.get(String(k._id))?.quizCompleted).length;
+    const learnedCumulative = cumulativeKanjis.filter((k) => progressMap.get(String(k._id))?.quizCompleted).length;
+    const gResults = resultsByGroup.get(day) || [];
+    const bestScore = gResults.length ? Math.max(...gResults.map((r) => r.scorePercent)) : null;
+    const lastResult = gResults[0] || null;
+
+    groups.push({
+      groupNumber: day,
+      label: `Group ${day}`,
+      groupCount: groupKanjis.length,
+      cumulativeStart: 1,
+      cumulativeEnd: cumulativeKanjis.length,
+      learnedInGroup,
+      learnedCumulative,
+      characters: groupKanjis.map((k) => ({
+        _id: k._id,
+        character: k.character,
+        meaning: k.meaning,
+        lesson: k.lesson,
+        status: progressMap.get(String(k._id))?.status || 'not_started',
+      })),
+      attempts: gResults.length,
+      bestScore,
+      lastScore: lastResult ? lastResult.scorePercent : null,
+      lastCompletedAt: lastResult ? lastResult.completedAt : null,
+      passed: bestScore !== null && bestScore >= 70,
+      weakKanji: lastResult ? lastResult.weakKanji : [],
+      strongKanji: lastResult ? lastResult.strongKanji : [],
+    });
+  }
+
+  const avgScore = results.length
+    ? Math.round(results.reduce((s, r) => s + r.scorePercent, 0) / results.length)
+    : 0;
+
+  res.json({
+    success: true,
+    data: {
+      groups,
+      totalTestsTaken: results.length,
+      cumulativeAccuracy: avgScore,
+    },
+  });
+});
+
+// GET /api/kanji/group-test/:groupNumber
+exports.getKanjiGroupTest = asyncHandler(async (req, res) => {
+  const groupNumber = Number(req.params.groupNumber);
+  if (!Number.isInteger(groupNumber) || groupNumber < 1 || groupNumber > 30) {
+    return res.status(400).json({ success: false, message: 'Group number must be between 1 and 30.' });
+  }
+
+  const allKanjis = await Kanji.find().sort({ globalOrder: 1 }).lean();
+  const cumulativePool = allKanjis.filter((k) => k.day <= groupNumber);
+  const currentGroupPool = allKanjis.filter((k) => k.day === groupNumber);
+  const earlierPool = allKanjis.filter((k) => k.day < groupNumber);
+
+  if (cumulativePool.length === 0) {
+    return res.status(404).json({ success: false, message: 'No kanji found for this group.' });
+  }
+
+  // Question count scales progressively while ensuring both latest & earlier kanji appear
+  const desiredCount = Math.min(28, Math.max(10, cumulativePool.length <= 14 ? cumulativePool.length : 18 + Math.min(10, Math.floor(groupNumber / 2))));
+  const selected = [];
+  const usedIds = new Set();
+
+  // Guarantee coverage of the current group's kanji first
+  for (const k of shuffle(currentGroupPool)) {
+    if (selected.length < desiredCount && !usedIds.has(String(k._id))) {
+      usedIds.add(String(k._id));
+      selected.push(k);
+    }
+  }
+  // Fill remaining (and for Group 2+, majority!) from previously learned groups
+  for (const k of shuffle(earlierPool)) {
+    if (selected.length < desiredCount && !usedIds.has(String(k._id))) {
+      usedIds.add(String(k._id));
+      selected.push(k);
+    }
+  }
+  // If Group 1 has 7 kanji and desiredCount is 10, cycle 3 kanji with different question types
+  const cycled = [...selected];
+  let extraIdx = 0;
+  while (cycled.length < desiredCount) {
+    cycled.push(cumulativePool[extraIdx % cumulativePool.length]);
+    extraIdx++;
+  }
+
+  const mixedItems = shuffle(cycled);
+  const types = [
+    'kanji_recognition',
+    'meaning_id',
+    'reading',
+    'vocabulary',
+    'furigana_to_kanji',
+    'sentence_understanding',
+  ];
+
+  const pickOpts = (targetVal, pool, fn) => {
+    const out = [targetVal];
+    const seen = new Set([targetVal]);
+    for (const d of shuffle(pool)) {
+      const val = fn(d);
+      if (val && !seen.has(val)) {
+        seen.add(val);
+        out.push(val);
+        if (out.length === 4) break;
+      }
+    }
+    return shuffle(out);
+  };
+
+  const questions = mixedItems.map((kanji, i) => {
+    const qType = types[i % types.length];
+    const distractorSource = cumulativePool.length >= 8 ? cumulativePool : allKanjis.slice(0, 20);
+    const otherPool = distractorSource.filter((d) => String(d._id) !== String(kanji._id));
+    const cleanKun = (kanji.kunYomi || []).map((r) => r.replace(/\./g, '')).filter(Boolean);
+    const mainRead = cleanKun[0] || kanji.vocab?.[0]?.reading || (kanji.onYomi || [])[0] || '';
+    const v0 = kanji.vocab?.[0] || { word: kanji.character, reading: mainRead, meaning: kanji.meaning };
+    const plainSent = sentencePlainText(kanji.sentence);
+
+    if (qType === 'kanji_recognition') {
+      const opts = pickOpts(kanji.character, otherPool, (d) => d.character);
+      return {
+        index: i + 1,
+        kanjiId: kanji._id,
+        character: kanji.character,
+        groupDay: kanji.day,
+        lesson: kanji.lesson,
+        type: qType,
+        label: 'Kanji Recognition',
+        prompt: `Which kanji means "${kanji.meaning}"?`,
+        displayMeaning: kanji.meaning,
+        options: opts.map((v) => ({ value: v, label: v, isKanji: true })),
+        correctAnswer: kanji.character,
+        pronounceText: mainRead,
+        hint: `From Group ${kanji.day} (Lesson ${kanji.lesson}: ${kanji.lessonTitleEn}).`,
+        explanation: `${kanji.character} means "${kanji.meaning}" (reading: ${primaryReading(kanji)}).`,
+      };
+    }
+
+    if (qType === 'meaning_id') {
+      const opts = pickOpts(kanji.meaning, otherPool, (d) => d.meaning);
+      return {
+        index: i + 1,
+        kanjiId: kanji._id,
+        character: kanji.character,
+        groupDay: kanji.day,
+        lesson: kanji.lesson,
+        type: qType,
+        label: 'Meaning Identification',
+        prompt: `What does ${kanji.character} mean?`,
+        displayKanji: kanji.character,
+        options: opts.map((v) => ({ value: v, label: v })),
+        correctAnswer: kanji.meaning,
+        pronounceText: mainRead,
+        hint: `Think of ${v0.word} (${v0.reading}).`,
+        explanation: `${kanji.character} means "${kanji.meaning}". Reading: ${primaryReading(kanji)}.`,
+      };
+    }
+
+    if (qType === 'reading') {
+      const correct = primaryReading(kanji);
+      const opts = pickOpts(correct, otherPool, (d) => primaryReading(d));
+      return {
+        index: i + 1,
+        kanjiId: kanji._id,
+        character: kanji.character,
+        groupDay: kanji.day,
+        lesson: kanji.lesson,
+        type: qType,
+        label: 'Reading',
+        prompt: `Which reading belongs to ${kanji.character}?`,
+        displayKanji: kanji.character,
+        options: opts.map((v) => ({ value: v, label: v })),
+        correctAnswer: correct,
+        pronounceText: mainRead,
+        hint: `Kun-yomi in hiragana, on-yomi in katakana.`,
+        explanation: `${kanji.character} (${kanji.meaning}) is read: ${correct}.`,
+      };
+    }
+
+    if (qType === 'vocabulary') {
+      const correct = v0.reading;
+      const opts = pickOpts(correct, otherPool, (d) => d.vocab?.[0]?.reading);
+      return {
+        index: i + 1,
+        kanjiId: kanji._id,
+        character: kanji.character,
+        groupDay: kanji.day,
+        lesson: kanji.lesson,
+        type: qType,
+        label: 'Vocabulary Reading',
+        prompt: `How do you read ${v0.word} (${v0.meaning})?`,
+        displayKanji: v0.word,
+        options: opts.map((v) => ({ value: v, label: v })),
+        correctAnswer: correct,
+        pronounceText: v0.reading,
+        hint: v0.howToRead || `Listen to ${kanji.character} inside this word.`,
+        explanation: `${v0.word} is read "${v0.reading}" (${v0.meaning}).`,
+      };
+    }
+
+    if (qType === 'furigana_to_kanji') {
+      const opts = pickOpts(kanji.character, otherPool, (d) => d.character);
+      return {
+        index: i + 1,
+        kanjiId: kanji._id,
+        character: kanji.character,
+        groupDay: kanji.day,
+        lesson: kanji.lesson,
+        type: qType,
+        label: 'Furigana → Kanji',
+        prompt: `Choose the kanji that matches "${mainRead}" (${kanji.meaning}).`,
+        displayFurigana: mainRead,
+        options: opts.map((v) => ({ value: v, label: v, isKanji: true })),
+        correctAnswer: kanji.character,
+        pronounceText: mainRead,
+        hint: `Look for the ${kanji.strokeCount}-stroke kanji from Lesson ${kanji.lesson}.`,
+        explanation: `${kanji.character} is read "${mainRead}" and means "${kanji.meaning}".`,
+      };
+    }
+
+    // sentence_understanding
+    const correct = kanji.sentence?.english || '';
+    const opts = pickOpts(correct, otherPool, (d) => d.sentence?.english);
+    return {
+      index: i + 1,
+      kanjiId: kanji._id,
+      character: kanji.character,
+      groupDay: kanji.day,
+      lesson: kanji.lesson,
+      type: qType,
+      label: 'Sentence Understanding',
+      prompt: 'What does this sentence mean?',
+      sentenceParts: kanji.sentence?.parts || [],
+      audioText: plainSent,
+      options: opts.map((v) => ({ value: v, label: v })),
+      correctAnswer: correct,
+      pronounceText: plainSent,
+      hint: `Spot ${kanji.character} (${kanji.meaning}) inside the sentence!`,
+      explanation: `"${plainSent}" means "${correct}".`,
+    };
+  });
+
+  res.json({
+    success: true,
+    data: {
+      groupNumber,
+      cumulativeStart: 1,
+      cumulativeEnd: cumulativePool.length,
+      coveredGroups: Array.from({ length: groupNumber }, (_, i) => i + 1),
+      totalQuestions: questions.length,
+      questions,
+    },
+  });
+});
+
+// POST /api/kanji/group-test/:groupNumber/submit
+exports.submitKanjiGroupTest = asyncHandler(async (req, res) => {
+  const groupNumber = Number(req.params.groupNumber);
+  if (!Number.isInteger(groupNumber) || groupNumber < 1 || groupNumber > 30) {
+    return res.status(400).json({ success: false, message: 'Group number must be between 1 and 30.' });
+  }
+
+  const { breakdown = [] } = req.body || {};
+  if (!Array.isArray(breakdown) || breakdown.length === 0) {
+    return res.status(400).json({ success: false, message: 'Quiz breakdown is required.' });
+  }
+
+  const allCumulative = await Kanji.countDocuments({ day: { $lte: groupNumber } });
+  const totalQuestions = breakdown.length;
+  const correctAnswers = breakdown.filter((b) => Boolean(b.isCorrect)).length;
+  const scorePercent = Math.round((correctAnswers / totalQuestions) * 100);
+
+  const byChar = new Map();
+  for (const b of breakdown) {
+    const ch = String(b.character || '');
+    if (!ch) continue;
+    if (!byChar.has(ch)) byChar.set(ch, { kanjiId: b.kanjiId, ok: 0, fail: 0 });
+    const entry = byChar.get(ch);
+    if (b.isCorrect) entry.ok += 1;
+    else entry.fail += 1;
+  }
+
+  const strongKanji = [];
+  const weakKanji = [];
+  for (const [ch, stats] of byChar.entries()) {
+    if (stats.fail > 0) weakKanji.push(ch);
+    else if (stats.ok > 0) strongKanji.push(ch);
+  }
+
+  const resultDoc = await KanjiGroupResult.create({
+    groupNumber,
+    kanjiRangeStart: 1,
+    kanjiRangeEnd: allCumulative,
+    totalQuestions,
+    correctAnswers,
+    scorePercent,
+    strongKanji,
+    weakKanji,
+    breakdown: breakdown.map((b) => ({
+      kanjiId: mongoose.Types.ObjectId.isValid(b.kanjiId) ? b.kanjiId : undefined,
+      character: String(b.character || ''),
+      questionType: String(b.questionType || 'unknown'),
+      isCorrect: Boolean(b.isCorrect),
+    })),
+  });
+
+  // Update individual kanji revision stats without wiping any existing history
+  for (const b of breakdown) {
+    if (!b.character) continue;
+    const kDoc = await Kanji.findOne({ character: b.character }).lean();
+    if (!kDoc) continue;
+    const prog = await getOrCreateProgress(kDoc);
+    prog.revisionCount += 1;
+    if (b.isCorrect) prog.revisionCorrect += 1;
+    else prog.revisionWrong += 1;
+    prog.lastPractised = new Date();
+    prog.recomputePhaseAndStatus();
+    await prog.save();
+  }
+
+  res.json({
+    success: true,
+    data: {
+      result: resultDoc.toObject(),
+      scorePercent,
+      correctAnswers,
+      totalQuestions,
+      strongKanji,
+      weakKanji,
+      passed: scorePercent >= 70,
+    },
+  });
 });

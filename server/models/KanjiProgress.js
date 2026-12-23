@@ -45,13 +45,14 @@ const KanjiProgressSchema = new mongoose.Schema(
     // Phase 4: Furigana & reading lesson
     readingsLearned: { type: Boolean, default: false },
 
-    // Phase 5: Exactly 5 reading & recognition questions
+    // Phase 5: Exactly 10 reading & recognition questions (preserves legacy 5-question history)
     quizCompleted: { type: Boolean, default: false },
     quizScore: { type: Number, default: 0 },
-    quizTotal: { type: Number, default: 5 },
+    quizTotal: { type: Number, default: 10 },
     quizBestScore: { type: Number, default: 0 },
     quizWrongCount: { type: Number, default: 0 },
     quizAnswers: { type: [QuizAnswerRecordSchema], default: [] },
+    readingAccuracy: { type: Number, default: 0 },
 
     // Overall progress & revision tracking
     currentPhase: {
@@ -92,7 +93,8 @@ KanjiProgressSchema.methods.recomputePhaseAndStatus = function recomputePhaseAnd
   }
 
   const weakByHandwriting = this.handwritingErrors >= 4 && this.handwritingPassedCount < 5;
-  const weakByQuiz = this.quizCompleted && this.quizScore < 4;
+  const totalQ = Math.max(1, this.quizTotal || 10);
+  const weakByQuiz = this.quizCompleted && this.quizScore / totalQ < 0.7;
   const weakByRevision = this.revisionWrong > 0 && this.revisionWrong >= this.revisionCorrect;
   this.isWeak = Boolean(weakByHandwriting || weakByQuiz || weakByRevision);
 

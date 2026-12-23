@@ -2,23 +2,24 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Check, Lock } from 'lucide-react';
 import { api } from '../services/api';
-import { useJapaneseVoice } from '../hooks/useJapaneseVoice';
+import { useKanjiVoice } from '../hooks/useKanjiVoice';
 import KanjiStrokePlayer from '../components/kanji/KanjiStrokePlayer';
 import KanjiHandwritingCanvas from '../components/kanji/KanjiHandwritingCanvas';
 import KanjiReadingsLesson from '../components/kanji/KanjiReadingsLesson';
 import KanjiQuizFive from '../components/kanji/KanjiQuizFive';
+import AnimeSensei from '../components/kanji/AnimeSensei';
 
 const PHASES = [
   { key: 'stroke_order', num: 1, title: 'Stroke Order' },
   { key: 'handwriting', num: 2, title: 'Write 10×' },
-  { key: 'readings', num: 3, title: 'Furigana & Readings' },
-  { key: 'quiz', num: 4, title: '5 Questions' },
+  { key: 'readings', num: 3, title: 'Auto Readings' },
+  { key: 'quiz', num: 4, title: '10 Questions' },
 ];
 
 export default function KanjiStudy() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { speak, error: voiceError } = useJapaneseVoice();
+  const voice = useKanjiVoice();
 
   const [kanji, setKanji] = useState(null);
   const [activePhase, setActivePhase] = useState('stroke_order');
@@ -27,9 +28,9 @@ export default function KanjiStudy() {
 
   const handleSpeak = useCallback(
     (text, rate = 0.9) => {
-      speak(text, { rate });
+      voice.speakJa(text, rate);
     },
-    [speak]
+    [voice]
   );
 
   const loadKanji = useCallback(async () => {
@@ -40,7 +41,6 @@ export default function KanjiStudy() {
       const data = res.data;
       setKanji(data);
       const p = data.progress || {};
-      // Resume at the learner's exact saved unlocked phase
       if (p.currentPhase === 'completed') setActivePhase('quiz');
       else setActivePhase(p.currentPhase || 'stroke_order');
     } catch (err) {
@@ -53,6 +53,21 @@ export default function KanjiStudy() {
   useEffect(() => {
     loadKanji();
   }, [loadKanji]);
+
+  // Welcome greeting when opening stroke order stage
+  useEffect(() => {
+    if (!kanji || activePhase !== 'stroke_order') return;
+    const t = setTimeout(() => {
+      voice.speakSequence([
+        {
+          lang: 'en',
+          text: `Welcome! Today let's learn the kanji for ${kanji.meaning}. Watch the stroke order carefully first!`,
+        },
+      ]);
+    }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kanji?._id, activePhase]);
 
   if (loading) {
     return <div style={{ padding: 40, textAlign: 'center', color: 'var(--ink-500)' }}>Loading Kanji Studio...</div>;
@@ -100,6 +115,9 @@ export default function KanjiStudy() {
       const res = await api.completeKanjiStrokeOrder(kanji._id);
       updateProgressLocally(res.data);
       setActivePhase('handwriting');
+      voice.speakSequence([
+        { lang: 'en', text: `Awesome! Now let's practice writing it 10 times together.` },
+      ]);
     } catch (err) {
       setError(err.message);
     }
@@ -127,6 +145,7 @@ export default function KanjiStudy() {
   };
 
   const handleNextKanji = () => {
+    voice.stop();
     if (kanji.nextKanji) {
       navigate(`/kanji/study/${kanji.nextKanji._id}`);
     } else {
@@ -141,6 +160,9 @@ export default function KanjiStudy() {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <Link to={`/kanji/lesson/${kanji.lesson}`} className="btn btn-secondary btn-sm">
             <ArrowLeft size={15} /> Lesson {kanji.lesson} ({kanji.lessonTitleEn})
+          </Link>
+          <Link to={`/kanji/group-test/${kanji.day}`} className="btn btn-secondary btn-sm">
+            Group {kanji.day} Test
           </Link>
           <span className={`k-badge ${p.status || 'not_started'}`}>
             {p.status === 'mastered'
@@ -222,12 +244,27 @@ export default function KanjiStudy() {
       {/* Main Active Phase Panel */}
       <section className="kanji-stage-panel">
         {activePhase === 'stroke_order' && (
-          <KanjiStrokePlayer
-            kanji={kanji}
-            isWatched={strokeDone}
-            onSpeak={handleSpeak}
-            onComplete={handleStrokeComplete}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <AnimeSensei
+              mood="welcome"
+              message={`Konnichiwa! Let's learn ${kanji.character} (${kanji.meaning}). Watch each stroke direction carefully!`}
+              subText={`Step 1 of 4 · ${kanji.strokeCount} strokes · After watching, you'll draw it 10 times with me!`}
+              jpBadge={`${kanji.character}`}
+              isSpeaking={voice.isSpeaking}
+              muted={voice.muted}
+              onToggleMute={voice.toggleMute}
+              rate={voice.rate}
+              onChangeRate={voice.setRate}
+              onReplay={voice.replayLast}
+              showControls
+            />
+            <KanjiStrokePlayer
+              kanji={kanji}
+              isWatched={strokeDone}
+              onSpeak={handleSpeak}
+              onComplete={handleStrokeComplete}
+            />
+          </div>
         )}
 
         {activePhase === 'handwriting' && (
@@ -237,14 +274,14 @@ export default function KanjiStudy() {
             attemptHistory={p.handwritingHistory || []}
             onSubmitAttempt={handleHandwritingSubmit}
             onContinueToReadings={() => setActivePhase('readings')}
+            voice={voice}
           />
         )}
 
         {activePhase === 'readings' && (
           <KanjiReadingsLesson
             kanji={kanji}
-            onSpeak={handleSpeak}
-            voiceError={voiceError}
+            voice={voice}
             isLearned={readDone}
             onComplete={handleReadingsComplete}
           />
@@ -253,7 +290,7 @@ export default function KanjiStudy() {
         {activePhase === 'quiz' && (
           <KanjiQuizFive
             kanji={kanji}
-            onSpeak={handleSpeak}
+            voice={voice}
             onQuizComplete={handleQuizComplete}
             onNextKanji={handleNextKanji}
             nextKanji={kanji.nextKanji}
@@ -266,7 +303,7 @@ export default function KanjiStudy() {
         <a href="https://kanjivg.tagaini.net/" target="_blank" rel="noreferrer">
           KanjiVG
         </a>{' '}
-        (CC BY-SA 3.0). Day {kanji.day} of 30 · Kanji #{kanji.globalOrder} of 200.
+        (CC BY-SA 3.0). Day {kanji.day} (Group {kanji.day}) of 30 · Kanji #{kanji.globalOrder} of 200.
       </div>
     </div>
   );

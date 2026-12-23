@@ -1,12 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BookOpen, CalendarDays, RotateCcw, AlertTriangle, ArrowRight, Sparkles } from 'lucide-react';
+import { BookOpen, CalendarDays, RotateCcw, AlertTriangle, ArrowRight, Sparkles, Trophy } from 'lucide-react';
 import { api } from '../services/api';
+import { useKanjiVoice } from '../hooks/useKanjiVoice';
+import AnimeSensei from '../components/kanji/AnimeSensei';
 
 export default function Kanji() {
-  const [tab, setTab] = useState('lessons'); // lessons | schedule | weak
+  const voice = useKanjiVoice();
+  const [tab, setTab] = useState('lessons'); // lessons | schedule | groups | weak
   const [lessonsData, setLessonsData] = useState(null);
   const [scheduleData, setScheduleData] = useState(null);
+  const [groupsData, setGroupsData] = useState(null);
   const [weakItems, setWeakItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -14,11 +18,12 @@ export default function Kanji() {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    Promise.all([api.getKanjiLessons(), api.getKanjiSchedule(), api.getWeakKanji()])
-      .then(([lRes, sRes, wRes]) => {
+    Promise.all([api.getKanjiLessons(), api.getKanjiSchedule(), api.getKanjiGroups(), api.getWeakKanji()])
+      .then(([lRes, sRes, gRes, wRes]) => {
         if (!active) return;
         setLessonsData(lRes.data);
         setScheduleData(sRes.data);
+        setGroupsData(gRes.data);
         setWeakItems(wRes.data.items || []);
       })
       .catch((err) => {
@@ -59,23 +64,43 @@ export default function Kanji() {
         </div>
       </section>
 
+      {/* Expressive Anime Companion Welcome */}
+      <AnimeSensei
+        mood="welcome"
+        message="Okaeri! I'm Hana-sensei, your anime Kanji tutor! Let's write, listen, learn readings step-by-step, and ace every cumulative test together! 🌸"
+        subText="Every kanji includes stroke animation, 10 interactive voiced writing attempts, auto-teaching furigana readings, and 10 questions."
+        jpBadge="がんばろう！"
+        isSpeaking={voice.isSpeaking}
+        muted={voice.muted}
+        onToggleMute={voice.toggleMute}
+        rate={voice.rate}
+        onChangeRate={voice.setRate}
+        onReplay={() =>
+          voice.speakSequence([
+            { lang: 'ja', text: 'おかえりなさい！一緒に漢字を勉強しましょう！' },
+            { lang: 'en', text: "Welcome back! Pick a lesson or a cumulative group test whenever you're ready." },
+          ], { force: true })
+        }
+        showControls
+      />
+
       {/* Overall Stats */}
       <section className="kanji-stats-row">
         <div className="kanji-stat-pill">
-          <div className="kanji-stat-val">{overall.total}</div>
-          <div className="kanji-stat-label">Total N4 Kanji</div>
+          <div className="kanji-stat-val">{overall.mastered}/{overall.total}</div>
+          <div className="kanji-stat-label">Kanji Mastered</div>
         </div>
         <div className="kanji-stat-pill">
-          <div className="kanji-stat-val matcha">{overall.mastered}</div>
-          <div className="kanji-stat-label">Mastered</div>
+          <div className="kanji-stat-val matcha">{lessonsData?.overallReadingAccuracy || 0}%</div>
+          <div className="kanji-stat-label">Reading Accuracy</div>
         </div>
         <div className="kanji-stat-pill">
-          <div className="kanji-stat-val rose">{overall.completed}</div>
-          <div className="kanji-stat-label">Completed All 5 Steps</div>
+          <div className="kanji-stat-val rose">{groupsData?.cumulativeAccuracy || 0}%</div>
+          <div className="kanji-stat-label">Group Test Avg ({groupsData?.totalTestsTaken || 0})</div>
         </div>
         <div className="kanji-stat-pill">
           <div className="kanji-stat-val amber">{weakItems.length}</div>
-          <div className="kanji-stat-label">Weak Kanji to Revise</div>
+          <div className="kanji-stat-label">Weak Kanji</div>
         </div>
       </section>
 
@@ -98,6 +123,16 @@ export default function Kanji() {
           onClick={() => setTab('schedule')}
         >
           <CalendarDays size={16} /> 30-Day Schedule
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'groups'}
+          className={`kanji-tab ${tab === 'groups' ? 'active' : ''}`}
+          onClick={() => setTab('groups')}
+        >
+          <Trophy size={16} /> Cumulative Tests
+          <span className="kanji-tab-badge">{groupsData?.totalTestsTaken || 0}</span>
         </button>
         <button
           type="button"
@@ -205,7 +240,46 @@ export default function Kanji() {
         </div>
       )}
 
-      {/* Tab 3: Weak Kanji List */}
+      {/* Tab 3: Progressive Cumulative Group Tests (7, 14, 21, 28 ... 200) */}
+      {!loading && tab === 'groups' && groupsData && (
+        <div className="kanji-card-grid">
+          {groupsData.groups.map((g) => (
+            <div key={g.groupNumber} className="kanji-lesson-card">
+              <div className="kanji-lesson-head">
+                <div>
+                  <span className="kanji-lesson-num">Group {g.groupNumber} Test</span>
+                  <div className="kanji-lesson-title">
+                    Kanji 1–{g.cumulativeEnd} Mixed
+                  </div>
+                </div>
+                <span className={`k-badge ${g.passed ? 'mastered' : g.attempts > 0 ? 'weak' : 'not_started'}`}>
+                  {g.bestScore !== null ? `Best ${g.bestScore}%` : 'Not Taken'}
+                </span>
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--ink-500)' }}>
+                Covers all <strong>{g.cumulativeEnd} kanji</strong> from Groups 1–{g.groupNumber} mixed randomly ({g.learnedCumulative}/{g.cumulativeEnd} learned individually).
+              </div>
+              <div className="kanji-char-chips">
+                {g.characters.map((ch) => (
+                  <span key={ch._id} className={`kanji-char-chip ${ch.status}`} lang="ja">
+                    {ch.character}
+                  </span>
+                ))}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
+                <span style={{ fontSize: '0.76rem', color: 'var(--ink-500)', fontWeight: 600 }}>
+                  Attempts: {g.attempts}
+                </span>
+                <Link to={`/kanji/group-test/${g.groupNumber}`} className="btn btn-primary btn-sm">
+                  <Trophy size={14} /> Take Test →
+                </Link>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Tab 4: Weak Kanji List */}
       {!loading && tab === 'weak' && (
         <div className="kanji-group-section">
           <div className="kanji-group-header">

@@ -126,6 +126,13 @@ export const api = {
   // Standalone Kanji Studio
   getKanjiLessons: () => request('/kanji/lessons'),
   getKanjiSchedule: () => request('/kanji/schedule'),
+  getKanjiGroups: () => request('/kanji/groups'),
+  getKanjiGroupTest: (groupNumber) => request(`/kanji/group-test/${groupNumber}`),
+  submitKanjiGroupTest: (groupNumber, breakdown) =>
+    request(`/kanji/group-test/${groupNumber}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({ breakdown }),
+    }),
   getKanjiLessonDetail: (lessonNumber) => request(`/kanji/lesson/${lessonNumber}`),
   getKanjiDayDetail: (day) => request(`/kanji/day/${day}`),
   getKanjiDetail: (id) => request(`/kanji/${encodeURIComponent(id)}`),

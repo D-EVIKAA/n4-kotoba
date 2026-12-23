@@ -200,39 +200,98 @@ async function run() {
       assert.strictEqual(status, 400);
     });
 
-    await check('Readings complete unlocks exact 5-question quiz', async () => {
+    await check('Readings complete unlocks exact 10-question quiz (Q1-Q5 meaning, Q6-Q10 reading/furigana)', async () => {
       const rDone = await reqJson(port, 'POST', `/api/kanji/${kid}/readings-complete`);
       assert.strictEqual(rDone.status, 200);
 
       const { status, json } = await reqJson(port, 'GET', `/api/kanji/${kid}/quiz`);
       assert.strictEqual(status, 200);
-      assert.strictEqual(json.data.questions.length, 5);
+      assert.strictEqual(json.data.questions.length, 10);
       assert.deepStrictEqual(
         json.data.questions.map((q) => q.type),
-        ['meaning', 'reading', 'audio_vocab', 'furigana_to_kanji', 'sentence_meaning']
+        [
+          'meaning_recognition',
+          'meaning_to_kanji',
+          'kanji_match',
+          'context_recognition',
+          'audio_vocab_meaning',
+          'furigana_reading',
+          'kun_on_recognition',
+          'vocab_pronunciation',
+          'hiragana_to_kanji',
+          'sentence_understanding',
+        ]
       );
-      assert.strictEqual(json.data.questions[2].hideTextUntilAnswered, true);
+      assert.strictEqual(json.data.questions[4].hideTextUntilAnswered, true);
+      assert.ok(json.data.questions[0].pronounceText);
     });
 
-    await check('Submitting 5 quiz answers marks kanji mastered', async () => {
+    await check('Submitting 10 quiz answers saves score, readingAccuracy & mastered status', async () => {
       const answers = [
-        { questionType: 'meaning', selected: 'live, reside', isCorrect: true, attempts: 1 },
-        { questionType: 'reading', selected: 'すむ / ジュウ', isCorrect: true, attempts: 1 },
-        { questionType: 'audio_vocab', selected: '住む', isCorrect: true, attempts: 1 },
-        { questionType: 'furigana_to_kanji', selected: '住', isCorrect: true, attempts: 1 },
-        { questionType: 'sentence_meaning', selected: 'I live in Tokyo.', isCorrect: true, attempts: 1 },
+        { questionType: 'meaning_recognition', selected: 'live, reside', isCorrect: true, attempts: 1 },
+        { questionType: 'meaning_to_kanji', selected: '住', isCorrect: true, attempts: 1 },
+        { questionType: 'kanji_match', selected: '住 = live, reside', isCorrect: true, attempts: 1 },
+        { questionType: 'context_recognition', selected: '住', isCorrect: true, attempts: 1 },
+        { questionType: 'audio_vocab_meaning', selected: '住む', isCorrect: true, attempts: 1 },
+        { questionType: 'furigana_reading', selected: 'すむ', isCorrect: true, attempts: 1 },
+        { questionType: 'kun_on_recognition', selected: 'すむ / ジュウ', isCorrect: true, attempts: 1 },
+        { questionType: 'vocab_pronunciation', selected: 'じゅうしょ', isCorrect: true, attempts: 1 },
+        { questionType: 'hiragana_to_kanji', selected: '住', isCorrect: true, attempts: 1 },
+        { questionType: 'sentence_understanding', selected: 'I live in Tokyo.', isCorrect: true, attempts: 1 },
       ];
       const { status, json } = await reqJson(port, 'POST', `/api/kanji/${kid}/quiz`, { answers });
       assert.strictEqual(status, 200);
-      assert.strictEqual(json.data.score, 5);
+      assert.strictEqual(json.data.score, 10);
+      assert.strictEqual(json.data.total, 10);
+      assert.strictEqual(json.data.readingAccuracy, 100);
       assert.strictEqual(json.data.status, 'mastered');
+    });
+
+    await check('GET /api/kanji/groups returns progressive cumulative ranges (7, 14, 21, 28... 200)', async () => {
+      const { status, json } = await reqJson(port, 'GET', '/api/kanji/groups');
+      assert.strictEqual(status, 200);
+      assert.strictEqual(json.data.groups.length, 30);
+      assert.strictEqual(json.data.groups[0].cumulativeEnd, 7);
+      assert.strictEqual(json.data.groups[1].cumulativeEnd, 14);
+      assert.strictEqual(json.data.groups[2].cumulativeEnd, 21);
+      assert.strictEqual(json.data.groups[3].cumulativeEnd, 28);
+      assert.strictEqual(json.data.groups[29].cumulativeEnd, 200);
+    });
+
+    await check('Group 1 test covers all 7 kanji and saves result', async () => {
+      const { status, json } = await reqJson(port, 'GET', '/api/kanji/group-test/1');
+      assert.strictEqual(status, 200);
+      assert.strictEqual(json.data.cumulativeEnd, 7);
+      assert.ok(json.data.questions.length >= 10);
+      const uniqueDays = new Set(json.data.questions.map((q) => q.groupDay));
+      assert.deepStrictEqual(Array.from(uniqueDays), [1]);
+
+      const breakdown = json.data.questions.map((q, i) => ({
+        kanjiId: q.kanjiId,
+        character: q.character,
+        questionType: q.type,
+        isCorrect: i !== 0,
+      }));
+      const sub = await reqJson(port, 'POST', '/api/kanji/group-test/1/submit', { breakdown });
+      assert.strictEqual(sub.status, 200);
+      assert.strictEqual(sub.json.data.weakKanji.length, 1);
+    });
+
+    await check('Group 2 cumulative test mixes BOTH Group 1 AND Group 2 (all 14 kanji)', async () => {
+      const { status, json } = await reqJson(port, 'GET', '/api/kanji/group-test/2');
+      assert.strictEqual(status, 200);
+      assert.strictEqual(json.data.cumulativeEnd, 14);
+      assert.deepStrictEqual(json.data.coveredGroups, [1, 2]);
+      const uniqueDays = new Set(json.data.questions.map((q) => q.groupDay));
+      assert.ok(uniqueDays.has(1), 'Group 2 cumulative test must include earlier Group 1 kanji!');
+      assert.ok(uniqueDays.has(2), 'Group 2 cumulative test must include Group 2 kanji!');
     });
 
     await check('Daily revision includes learned kanji with mixed task types', async () => {
       const { status, json } = await reqJson(port, 'GET', '/api/kanji/revision');
       assert.strictEqual(status, 200);
-      assert.strictEqual(json.data.eligibleCount, 1);
-      assert.strictEqual(json.data.tasks.length, 1);
+      assert.ok(json.data.eligibleCount >= 1);
+      assert.ok(json.data.tasks.length >= 1);
     });
 
     console.log(`\nALL ${passed} KANJI STUDIO TESTS PASSED!`);

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eraser, Undo2, CheckCircle2, RotateCcw, PenTool } from 'lucide-react';
+import { Eraser, Undo2, CheckCircle2, RotateCcw, PenTool, Volume2 } from 'lucide-react';
 import kanjiStrokesData from '../../data/kanjiStrokes.json';
 import KanjiStrokePlayer from './KanjiStrokePlayer';
+import AnimeSensei from './AnimeSensei';
 
 const GRID_LOGICAL = 218; // 2x KanjiVG 109 coordinate space for crisp mask scoring
 
@@ -148,10 +149,15 @@ export default function KanjiHandwritingCanvas({
   onContinueToReadings,
   freehandOnly = false,
   revisionMode = false,
+  voice = null,
 }) {
   const strokeEntry = kanjiStrokesData[kanji?.character];
   const officialPaths = strokeEntry?.strokes || [];
   const numbers = strokeEntry?.numbers || [];
+
+  const cleanKun = (kanji?.kunYomi || []).map((r) => r.replace(/\./g, '')).filter(Boolean);
+  const mainReading = cleanKun[0] || kanji?.vocab?.[0]?.reading || (kanji?.onYomi || [])[0] || '';
+  const readingNote = kanji?.kunUsageNote || kanji?.onUsageNote || `In everyday Japanese, read ${kanji?.character} as ${mainReading}.`;
 
   const canvasRef = useRef(null);
   const strokesRef = useRef([]); // array of strokes, each stroke is [{x,y}] normalized 0..1
@@ -298,6 +304,22 @@ export default function KanjiHandwritingCanvas({
       }
       setFeedback(result);
       setShowReplay(!result.passed);
+
+      // Interactive anime reaction + automatic dual-language speech after EVERY attempt!
+      const attemptLabel = Math.min(attemptsDone + 1, 10);
+      if (voice?.speakSequence) {
+        const praise = result.passed
+          ? attemptLabel >= 10
+            ? `Amazing! You finished all 10 writing attempts for ${kanji.meaning}! Let's learn its readings now!`
+            : `Great work! Attempt ${attemptLabel} done! You just practiced ${kanji.meaning}!`
+          : `Good try on attempt ${attemptLabel}! Don't worry, let's check the stroke order and try once more!`;
+        voice.speakSequence([
+          { lang: 'en', text: praise },
+          ...(mainReading ? [{ lang: 'ja', text: mainReading }] : []),
+          { lang: 'en', text: `Meaning: ${kanji.meaning}.` },
+        ]);
+      }
+
       // Clear canvas automatically after attempt so next attempt starts fresh
       strokesRef.current = [];
       setHasInk(false);
@@ -312,8 +334,52 @@ export default function KanjiHandwritingCanvas({
 
   const unlocked = attemptsDone >= 10;
 
+  const senseiMood = feedback
+    ? feedback.passed
+      ? unlocked && !revisionMode
+        ? 'celebrating'
+        : 'thumbsup'
+      : 'sad'
+    : 'welcome';
+
+  const senseiMessage = feedback
+    ? feedback.passed
+      ? unlocked && !revisionMode
+        ? `Yatta! You completed all 10 attempts for ${kanji.character}! Ready for Furigana & Readings! 🎉`
+        : `Great work! You just practised ${kanji.character}!`
+      : `Almost there! Don't give up — watch the stroke order and try once more! 💗`
+    : revisionMode
+    ? `Try writing "${kanji.meaning}" from memory on the grid!`
+    : `Let's write ${kanji.character} together! Attempt ${Math.min(nextAttemptNumber, 10)} of 10 (${guideConfig.label}).`;
+
+  const senseiSub = feedback
+    ? `Reading: ${mainReading || '—'} · Meaning: ${kanji.meaning}. ${readingNote}`
+    : `After every attempt, I will check your strokes and say the reading aloud!`;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {/* Active Anime Study Companion */}
+      <AnimeSensei
+        mood={senseiMood}
+        message={senseiMessage}
+        subText={senseiSub}
+        jpBadge={mainReading ? `${kanji.character} · ${mainReading}` : kanji.character}
+        isSpeaking={Boolean(voice?.isSpeaking)}
+        muted={Boolean(voice?.muted)}
+        onToggleMute={voice?.toggleMute}
+        rate={voice?.rate || 0.9}
+        onChangeRate={voice?.setRate}
+        onReplay={() =>
+          voice?.speakSequence([
+            { lang: 'ja', text: mainReading || kanji.character },
+            { lang: 'en', text: `Meaning: ${kanji.meaning}. ${readingNote}` },
+          ], { force: true })
+        }
+        showControls={Boolean(voice)}
+        showConfetti={Boolean(feedback?.passed && unlocked && !revisionMode)}
+        compact={revisionMode}
+      />
+
       <div className="hw-layout">
         {/* Left: Interactive Square Handwriting Grid */}
         <div className="hw-canvas-wrap">
@@ -443,10 +509,27 @@ export default function KanjiHandwritingCanvas({
 
           {feedback && (
             <div className={`hw-feedback-box ${feedback.passed ? 'pass' : 'retry'}`}>
-              <div style={{ fontWeight: 800, fontSize: '0.96rem', marginBottom: 4 }}>
-                {feedback.passed ? `Nice work! Shape match: ${feedback.score}%` : `Let's refine it! Shape match: ${feedback.score}%`}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <strong style={{ fontSize: '0.96rem' }}>
+                  {feedback.passed ? `Great work! Shape match: ${feedback.score}%` : `Let's refine it! Shape match: ${feedback.score}%`}
+                </strong>
+                {voice?.speakJa && mainReading && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => voice.speakJa(mainReading, voice.rate)}
+                  >
+                    <Volume2 size={14} /> Hear {mainReading}
+                  </button>
+                )}
               </div>
-              <div>{feedback.reason}</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: '0.88rem', marginBottom: 6 }}>
+                <span><strong>Kanji:</strong> <span lang="ja">{kanji.character}</span></span>
+                <span><strong>Reading:</strong> <span lang="ja">{mainReading || '—'}</span></span>
+                <span><strong>Meaning:</strong> {kanji.meaning}</span>
+              </div>
+              <div style={{ fontSize: '0.84rem', marginBottom: 4 }}>{readingNote}</div>
+              <div style={{ fontSize: '0.82rem', opacity: 0.9 }}>{feedback.reason}</div>
               {!feedback.passed && (
                 <button
                   type="button"

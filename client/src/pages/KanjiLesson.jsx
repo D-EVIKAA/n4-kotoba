@@ -145,9 +145,14 @@ export default function KanjiLesson({ mode = 'lesson' }) {
           </h1>
           <p>
             Progress: <strong>{data.stats.completed} / {data.stats.total}</strong> kanji completed ({data.stats.percent}%).
-            Tap any kanji to begin its guided sequence.
+            Tap any kanji to begin its guided sequence with Hana-sensei!
           </p>
         </div>
+        {mode === 'day' && (
+          <Link to={`/kanji/group-test/${data.day}`} className="btn btn-primary">
+            Take Cumulative Group {data.day} Test →
+          </Link>
+        )}
       </section>
 
       {mode === 'lesson' ? (

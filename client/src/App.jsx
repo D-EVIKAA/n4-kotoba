@@ -14,6 +14,7 @@ import Kanji from './pages/Kanji';
 import KanjiLesson from './pages/KanjiLesson';
 import KanjiStudy from './pages/KanjiStudy';
 import KanjiRevision from './pages/KanjiRevision';
+import KanjiGroupTest from './pages/KanjiGroupTest';
 
 export default function App() {
   return (
@@ -33,6 +34,7 @@ export default function App() {
               <Route path="/kanji/lesson/:lessonNumber" element={<KanjiLesson mode="lesson" />} />
               <Route path="/kanji/day/:day" element={<KanjiLesson mode="day" />} />
               <Route path="/kanji/study/:id" element={<KanjiStudy />} />
+              <Route path="/kanji/group-test/:groupNumber" element={<KanjiGroupTest />} />
               <Route path="/kanji/revision" element={<KanjiRevision />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
